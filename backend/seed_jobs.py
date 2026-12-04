@@ -34,6 +34,7 @@ from database import init_db, SessionLocal
 from crawl_lease import job_crawl_lease
 from embedding_service import (
     begin_job_corpus_generation,
+    clear_hidden_job_vectors,
     embed_jobs_without_current_vectors,
     invalidate_job_embedding_if_stale,
 )
@@ -293,6 +294,7 @@ def crawl_all_jobs() -> dict:
         "hashes_backfilled": 0,
         "legacy_hidden_pruned": 0,
         "embedded": 0,
+        "vectors_cleared": 0,
     }
     start = time.time()
 
@@ -589,6 +591,14 @@ def crawl_all_jobs() -> dict:
             stats["errors"] += 1
             db.rollback()
 
+    try:
+        stats["vectors_cleared"] = clear_hidden_job_vectors(db)
+        db.commit()
+    except Exception as e:
+        log.error(f"Clearing hidden-job vectors failed: {e}")
+        stats["errors"] += 1
+        db.rollback()
+
     duration = round(time.time() - start, 1)
     total_in_db = db.query(ScrapedJob).count()
     db.close()
@@ -605,6 +615,7 @@ def crawl_all_jobs() -> dict:
     log.info(f"  Hashes backfilled: {stats['hashes_backfilled']}")
     log.info(f"  Legacy rows pruned: {stats['legacy_hidden_pruned']}")
     log.info(f"  Jobs embedded:    {stats['embedded']}")
+    log.info(f"  Hidden vectors cleared: {stats['vectors_cleared']}")
     log.info(f"  Errors:           {stats['errors']}")
     log.info(f"  Duration:         {duration}s ({round(duration/60, 1)} min)")
     log.info(f"  Total jobs in DB: {total_in_db}")
