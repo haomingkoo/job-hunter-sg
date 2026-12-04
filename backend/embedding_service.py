@@ -14,7 +14,7 @@ from datetime import timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
-from sqlalchemy import func
+from sqlalchemy import func, null
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -197,6 +197,28 @@ def invalidate_job_embedding_if_stale(job) -> bool:
     job.embedding_input_sha256 = ""
     job.embedding_model_identity = ""
     return True
+
+
+def clear_hidden_job_vectors(db_session: Session) -> int:
+    """Drop vectors of hidden jobs; the crawl re-embeds any job it shows again.
+
+    Hidden rows are never ranked, yet their JSON vectors made up most of the
+    table's storage, and Railway bills the page cache that holds them.
+    """
+    from models import ScrapedJob
+
+    return (
+        db_session.query(ScrapedJob)
+        .filter(ScrapedJob.hidden != 0, ScrapedJob.embedding_vector.isnot(None))
+        .update(
+            {
+                ScrapedJob.embedding_vector: null(),  # SQL NULL; a bare None writes JSON 'null'
+                ScrapedJob.embedding_input_sha256: "",
+                ScrapedJob.embedding_model_identity: "",
+            },
+            synchronize_session=False,
+        )
+    )
 
 
 def embedding_readiness_marker(db_session: Session) -> str:

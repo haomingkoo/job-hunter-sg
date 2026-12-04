@@ -459,3 +459,44 @@ def test_limited_backfill_does_not_publish_false_readiness(monkeypatch):
         assert result["complete"] is False
         assert embedding_service.embedding_readiness_is_current(db) is False
         assert db.query(UsageLog).filter_by(action="job_embedding_ready").count() == 0
+
+
+def test_hidden_jobs_lose_their_vectors_and_a_reshown_job_is_embedded_again(monkeypatch):
+    import embedding_service
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(
+        embedding_service,
+        "encode_texts",
+        lambda texts, batch_size: [_unit_vector() for _text in texts],
+    )
+    with sessions() as db:
+        visible, retired = _job(1, days_ago=1), _job(2, days_ago=1)
+        db.add_all([visible, retired])
+        assert embedding_service.embed_jobs_without_current_vectors([visible, retired]) == 2
+        retired.hidden = 1
+        db.commit()
+
+        assert embedding_service.clear_hidden_job_vectors(db) == 1
+        db.commit()
+        db.expire_all()
+        assert db.get(ScrapedJob, 1).embedding_vector == _unit_vector()
+        cleared = db.get(ScrapedJob, 2)
+        assert cleared.embedding_vector is None
+        assert cleared.embedding_input_sha256 == ""
+        assert embedding_service.clear_hidden_job_vectors(db) == 0
+
+        cleared.hidden = 0
+        assert embedding_service.embed_jobs_without_current_vectors([cleared]) == 1
+        assert embedding_service.embedding_is_current(cleared)
+
+
+def test_url_lookup_for_new_jobs_is_indexed():
+    from sqlalchemy import inspect
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    indexes = {ix["name"]: ix["column_names"] for ix in inspect(engine).get_indexes("scraped_jobs")}
+    assert indexes["ix_scraped_jobs_source_url"] == ["source", "url"]
